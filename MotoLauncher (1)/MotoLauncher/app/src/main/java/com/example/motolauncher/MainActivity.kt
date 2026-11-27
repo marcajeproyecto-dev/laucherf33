@@ -1,0 +1,248 @@
+package com.example.motolauncher
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color as AColor
+import android.os.BatteryManager
+import android.os.Bundle
+import android.provider.AlarmClock
+import android.provider.ContactsContract
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+// ---- Paleta e-ink -------------------------------------------------------
+private val Paper = Color(0xFFD3D7C8)
+private val Ink = Color(0xFF181A15)
+
+// Para una fuente pixelada: pon un .ttf (p. ej. VT323) en res/font/vt323.ttf
+// y cambia por: FontFamily(Font(R.font.vt323))
+private val ScreenFont = FontFamily.Monospace
+
+data class AppEntry(val label: String, val packageName: String)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = AColor.parseColor("#D3D7C8")
+        window.navigationBarColor = AColor.parseColor("#D3D7C8")
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
+        setContent { MotoLauncher() }
+    }
+}
+
+@Composable
+fun MotoLauncher() {
+    var inMenu by remember { mutableStateOf(false) }
+    BackHandler(enabled = inMenu) { inMenu = false }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Paper)
+            .systemBarsPadding()
+    ) {
+        if (inMenu) MenuScreen(onBack = { inMenu = false })
+        else HomeScreen(onMenu = { inMenu = true })
+    }
+}
+
+// ---- Pantalla de inicio -------------------------------------------------
+@Composable
+fun HomeScreen(onMenu: () -> Unit) {
+    val ctx = LocalContext.current
+    var now by remember { mutableStateOf(Date()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = Date()
+            delay(1000)
+        }
+    }
+    val battery = rememberBattery()
+    val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
+    val date = SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(now).uppercase()
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        // Barra de estado
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            MotoText("▂▄▆█", 16)
+            MotoText(batteryBar(battery) + " $battery%", 16)
+        }
+        Rule()
+
+        // Reloj
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clickable {
+                    ctx.startActivity(
+                        Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                },
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            MotoText(time, 84, bold = true)
+            Spacer(Modifier.height(8.dp))
+            MotoText(date, 20)
+        }
+
+        // Teclas de función
+        Rule()
+        Row(
+            Modifier.fillMaxWidth().padding(top = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SoftKey("Menú", onMenu)
+            SoftKey("Nombres") {
+                ctx.startActivity(
+                    Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+}
+
+// ---- Menú de apps (lista de texto numerada) -----------------------------
+@Composable
+fun MenuScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val apps = remember { loadApps(ctx) }
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        MotoText("MENÚ", 20, bold = true)
+        Rule()
+        LazyColumn(Modifier.weight(1f)) {
+            itemsIndexed(apps) { index, app ->
+                MenuRow("${index + 1}. ${app.label}") { launchApp(ctx, app.packageName) }
+            }
+        }
+        Rule()
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+            SoftKey("Atrás", onBack)
+        }
+    }
+}
+
+@Composable
+fun MenuRow(text: String, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(if (pressed) Ink else Paper)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .padding(vertical = 10.dp, horizontal = 4.dp)
+    ) {
+        MotoText(text, 20, color = if (pressed) Paper else Ink)
+    }
+}
+
+// ---- Piezas pequeñas ----------------------------------------------------
+@Composable
+fun MotoText(
+    text: String,
+    size: Int,
+    bold: Boolean = false,
+    color: Color = Ink
+) {
+    androidx.compose.material3.Text(
+        text = text,
+        color = color,
+        fontSize = size.sp,
+        fontFamily = ScreenFont,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal
+    )
+}
+
+@Composable
+fun SoftKey(label: String, onClick: () -> Unit) {
+    Box(Modifier.clickable(onClick = onClick).padding(8.dp)) {
+        MotoText(label, 20, bold = true)
+    }
+}
+
+@Composable
+fun Rule() {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .height(2.dp)
+            .background(Ink)
+    )
+}
+
+// ---- Utilidades ---------------------------------------------------------
+fun loadApps(ctx: Context): List<AppEntry> {
+    val pm = ctx.packageManager
+    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    return pm.queryIntentActivities(intent, 0)
+        .map { AppEntry(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
+        .filter { it.packageName != ctx.packageName }
+        .sortedBy { it.label.lowercase() }
+}
+
+fun launchApp(ctx: Context, pkg: String) {
+    ctx.packageManager.getLaunchIntentForPackage(pkg)?.let {
+        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(it)
+    }
+}
+
+fun batteryBar(level: Int): String {
+    val filled = ((level + 12) / 25).coerceIn(0, 4)
+    return "[" + "■".repeat(filled) + "□".repeat(4 - filled) + "]"
+}
+
+@Composable
+fun rememberBattery(): Int {
+    val ctx = LocalContext.current
+    var level by remember { mutableIntStateOf(100) }
+    DisposableEffect(Unit) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val l = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val s = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                if (l >= 0) level = l * 100 / s
+            }
+        }
+        val sticky = ContextCompat.registerReceiver(
+            ctx, receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        sticky?.let { receiver.onReceive(ctx, it) }
+        onDispose { ctx.unregisterReceiver(receiver) }
+    }
+    return level
+}
