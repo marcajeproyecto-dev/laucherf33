@@ -4,7 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Canvas as ACanvas
 import android.graphics.Color as AColor
+import android.graphics.drawable.Drawable
 import android.os.BatteryManager
 import android.os.Bundle
 import android.provider.AlarmClock
@@ -12,28 +14,41 @@ import android.provider.ContactsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 // ---- Paleta e-ink -------------------------------------------------------
 private val Paper = Color(0xFFD3D7C8)
@@ -132,18 +147,21 @@ fun HomeScreen(onMenu: () -> Unit) {
     }
 }
 
-// ---- Menú de apps (lista de texto numerada) -----------------------------
+// ---- Menú: cuadrícula de íconos monocromáticos --------------------------
 @Composable
 fun MenuScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val apps = remember { loadApps(ctx) }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 16.dp)) {
         MotoText("MENÚ", 20, bold = true)
         Rule()
-        LazyColumn(Modifier.weight(1f)) {
-            itemsIndexed(apps) { index, app ->
-                MenuRow("${index + 1}. ${app.label}") { launchApp(ctx, app.packageName) }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
+            items(apps, key = { it.packageName }) { app ->
+                AppCell(app) { launchApp(ctx, app.packageName) }
             }
         }
         Rule()
@@ -154,18 +172,81 @@ fun MenuScreen(onBack: () -> Unit) {
 }
 
 @Composable
-fun MenuRow(text: String, onClick: () -> Unit) {
+fun AppCell(app: AppEntry, onClick: () -> Unit) {
+    val pm = LocalContext.current.packageManager
+    val icon by produceState<ImageBitmap?>(IconCache[app.packageName], app.packageName) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) {
+                IconCache[app.packageName]
+                    ?: runCatching { ditherIcon(pm.getApplicationIcon(app.packageName)) }
+                        .getOrNull()
+                        ?.also { IconCache[app.packageName] = it }
+            }
+        }
+    }
+
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    Row(
+
+    Column(
         Modifier
             .fillMaxWidth()
+            .padding(3.dp)
             .background(if (pressed) Ink else Paper)
             .clickable(interactionSource = src, indication = null, onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 4.dp)
+            .padding(vertical = 8.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        MotoText(text, 20, color = if (pressed) Paper else Ink)
+        Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
+            icon?.let {
+                Image(
+                    bitmap = it,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    filterQuality = FilterQuality.None, // píxeles nítidos
+                    colorFilter = if (pressed) ColorFilter.tint(Paper, BlendMode.SrcIn) else null
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        MotoText(
+            app.label, 12,
+            color = if (pressed) Paper else Ink,
+            maxLines = 1, center = true
+        )
     }
+}
+
+// ---- Íconos: pasan a 1 bit (tinta/papel) con trama tipo e-ink -----------
+private val IconCache = ConcurrentHashMap<String, ImageBitmap>()
+private val Bayer4 = intArrayOf(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
+
+fun ditherIcon(drawable: Drawable, size: Int = 64): ImageBitmap {
+    val src = createBitmap(size, size)
+    val canvas = ACanvas(src)
+    canvas.drawColor(AColor.WHITE)
+    drawable.setBounds(0, 0, size, size)
+    drawable.draw(canvas)
+
+    val px = IntArray(size * size)
+    src.getPixels(px, 0, size, 0, 0, size, size)
+    val ink = AColor.parseColor("#181A15")
+    for (y in 0 until size) {
+        for (x in 0 until size) {
+            val i = y * size + x
+            val p = px[i]
+            val r = (p shr 16) and 255
+            val g = (p shr 8) and 255
+            val b = p and 255
+            var luma = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+            luma = ((luma - 0.5f) * 1.35f + 0.5f).coerceIn(0f, 1f) // más contraste
+            val t = (Bayer4[(y % 4) * 4 + (x % 4)] + 0.5f) / 16f
+            px[i] = if (luma < t) ink else 0 // transparente = papel
+        }
+    }
+    val out = createBitmap(size, size)
+    out.setPixels(px, 0, size, 0, 0, size, size)
+    return out.asImageBitmap()
 }
 
 // ---- Piezas pequeñas ----------------------------------------------------
@@ -174,14 +255,20 @@ fun MotoText(
     text: String,
     size: Int,
     bold: Boolean = false,
-    color: Color = Ink
+    color: Color = Ink,
+    maxLines: Int = Int.MAX_VALUE,
+    center: Boolean = false
 ) {
     androidx.compose.material3.Text(
         text = text,
         color = color,
         fontSize = size.sp,
         fontFamily = ScreenFont,
-        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = if (center) TextAlign.Center else null,
+        modifier = if (center) Modifier.fillMaxWidth() else Modifier
     )
 }
 
@@ -210,6 +297,7 @@ fun loadApps(ctx: Context): List<AppEntry> {
     return pm.queryIntentActivities(intent, 0)
         .map { AppEntry(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
         .filter { it.packageName != ctx.packageName }
+        .distinctBy { it.packageName }
         .sortedBy { it.label.lowercase() }
 }
 
@@ -246,3 +334,4 @@ fun rememberBattery(): Int {
     }
     return level
 }
+
