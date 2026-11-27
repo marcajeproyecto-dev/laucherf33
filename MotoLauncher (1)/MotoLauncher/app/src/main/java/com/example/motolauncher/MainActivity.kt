@@ -1,5 +1,7 @@
 package com.example.motolauncher
 
+import android.app.WallpaperManager
+import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,12 +10,16 @@ import android.graphics.Canvas as ACanvas
 import android.graphics.Color as AColor
 import android.graphics.drawable.Drawable
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,6 +50,7 @@ import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -61,31 +68,67 @@ private val ScreenFont = FontFamily.Monospace
 data class AppEntry(val label: String, val packageName: String)
 
 class MainActivity : ComponentActivity() {
+    private var homeTick by mutableIntStateOf(0)
+
+    private val roleLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = AColor.parseColor("#D3D7C8")
-        window.navigationBarColor = AColor.parseColor("#D3D7C8")
+        window.statusBarColor = AColor.TRANSPARENT
+        window.navigationBarColor = AColor.TRANSPARENT
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = true
             isAppearanceLightNavigationBars = true
         }
-        setContent { MotoLauncher() }
+        askToBeDefaultHome()
+        setContent { MotoLauncher(homeTick) }
+    }
+
+    // Al pulsar el botón de inicio estando ya dentro del launcher, vuelve al reloj
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.hasCategory(Intent.CATEGORY_HOME)) homeTick++
+    }
+
+    // Pide a Android que este launcher sea la pantalla de inicio fija
+    private fun askToBeDefaultHome() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val rm = getSystemService(RoleManager::class.java)
+            if (rm.isRoleAvailable(RoleManager.ROLE_HOME) && !rm.isRoleHeld(RoleManager.ROLE_HOME)) {
+                roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_HOME))
+            }
+        } else {
+            startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+        }
     }
 }
 
 @Composable
-fun MotoLauncher() {
+fun MotoLauncher(homeTick: Int) {
+    val ctx = LocalContext.current
     var inMenu by remember { mutableStateOf(false) }
     BackHandler(enabled = inMenu) { inMenu = false }
+    LaunchedEffect(homeTick) { inMenu = false }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Paper)
-            .systemBarsPadding()
-    ) {
-        if (inMenu) MenuScreen(onBack = { inMenu = false })
-        else HomeScreen(onMenu = { inMenu = true })
+    // La primera vez aplica el fondo e-ink (pantalla de inicio y de bloqueo)
+    LaunchedEffect(Unit) {
+        val prefs = ctx.getSharedPreferences("moto", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("wallpaper_set", false)) {
+            setWallpaperWithToast(ctx)
+            prefs.edit().putBoolean("wallpaper_set", true).apply()
+        }
+    }
+
+    // Fondo transparente: se ve el fondo de pantalla del sistema
+    Box(Modifier.fillMaxSize().systemBarsPadding()) {
+        if (inMenu) {
+            Box(Modifier.fillMaxSize().background(Paper)) {
+                MenuScreen(onBack = { inMenu = false })
+            }
+        } else {
+            HomeScreen(onMenu = { inMenu = true })
+        }
     }
 }
 
@@ -93,6 +136,7 @@ fun MotoLauncher() {
 @Composable
 fun HomeScreen(onMenu: () -> Unit) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var now by remember { mutableStateOf(Date()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -137,6 +181,7 @@ fun HomeScreen(onMenu: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             SoftKey("Menú", onMenu)
+            SoftKey("Fondo") { scope.launch { setWallpaperWithToast(ctx) } }
             SoftKey("Nombres") {
                 ctx.startActivity(
                     Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
@@ -290,6 +335,37 @@ fun Rule() {
     )
 }
 
+// ---- Fondo de pantalla (inicio + bloqueo) -------------------------------
+fun applyWallpaper(ctx: Context) {
+    val dm = ctx.resources.displayMetrics
+    val w = dm.widthPixels
+    val h = dm.heightPixels
+    val bmp = createBitmap(w, h)
+    val canvas = ACanvas(bmp)
+    canvas.drawColor(AColor.parseColor("#D3D7C8"))
+    // Textura de puntos muy sutil, como el grano de una pantalla e-ink
+    val dot = android.graphics.Paint().apply { color = AColor.parseColor("#C6CBB9") }
+    var y = 0
+    while (y < h) {
+        var x = 0
+        while (x < w) {
+            canvas.drawRect(x.toFloat(), y.toFloat(), (x + 2).toFloat(), (y + 2).toFloat(), dot)
+            x += 8
+        }
+        y += 8
+    }
+    WallpaperManager.getInstance(ctx).setBitmap(
+        bmp, null, true, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
+    )
+}
+
+suspend fun setWallpaperWithToast(ctx: Context) {
+    val ok = withContext(Dispatchers.IO) { runCatching { applyWallpaper(ctx) }.isSuccess }
+    Toast.makeText(
+        ctx, if (ok) "Fondo aplicado" else "No se pudo aplicar el fondo", Toast.LENGTH_SHORT
+    ).show()
+}
+
 // ---- Utilidades ---------------------------------------------------------
 fun loadApps(ctx: Context): List<AppEntry> {
     val pm = ctx.packageManager
@@ -334,4 +410,3 @@ fun rememberBattery(): Int {
     }
     return level
 }
-
